@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react"
+import { useState, useCallback, useEffect, useRef } from "react"
 import { useNavigate } from "react-router-dom"
 import { useGreenhouseStore } from "@/store/greenhouse"
 import { useBgMusic } from "@/hooks/useBgMusic"
@@ -94,6 +94,8 @@ export default function Greenhouse() {
   const [activeCelebration, setActiveCelebration] = useState<ActiveCelebration | null>(null)
   const [showParticles, setShowParticles] = useState(false)
   const [hasNotifiedMilestones, setHasNotifiedMilestones] = useState(false)
+  const currentEventTimestampRef = useRef<string | null>(null)
+  const isProcessingRef = useRef(false)
 
   const today = new Date().toISOString().split("T")[0]
   const hasCheckedIn = checkinData.lastCheckin === today
@@ -107,8 +109,11 @@ export default function Greenhouse() {
   }, [])
 
   useEffect(() => {
-    if (pendingStageUpgrades.length > 0 && !activeCelebration) {
+    if (pendingStageUpgrades.length > 0 && !isProcessingRef.current && !activeCelebration) {
       const event = pendingStageUpgrades[0]
+      isProcessingRef.current = true
+      currentEventTimestampRef.current = event.timestamp
+
       setActiveCelebration({
         plantId: event.plantId,
         plantName: event.plantName,
@@ -122,19 +127,22 @@ export default function Greenhouse() {
   }, [pendingStageUpgrades, activeCelebration])
 
   useEffect(() => {
-    if (hasUnviewedMilestones && !hasNotifiedMilestones && !activeCelebration) {
+    if (hasUnviewedMilestones && !hasNotifiedMilestones && !activeCelebration && !isProcessingRef.current) {
       playMilestoneNotifySound()
       setHasNotifiedMilestones(true)
     }
   }, [hasUnviewedMilestones, hasNotifiedMilestones, activeCelebration])
 
   const handleCelebrationComplete = useCallback(() => {
-    if (activeCelebration) {
-      clearPendingUpgrade(activeCelebration.timestamp)
+    const timestamp = currentEventTimestampRef.current
+    if (timestamp) {
+      clearPendingUpgrade(timestamp)
     }
+    currentEventTimestampRef.current = null
+    isProcessingRef.current = false
     setActiveCelebration(null)
     setShowParticles(false)
-  }, [activeCelebration, clearPendingUpgrade])
+  }, [clearPendingUpgrade])
 
   const handleParticlesComplete = useCallback(() => {
     setShowParticles(false)
@@ -380,10 +388,12 @@ export default function Greenhouse() {
 
       {activeCelebration && (
         <StageAnnouncement
+          key={activeCelebration.timestamp}
           active={true}
           plantName={activeCelebration.plantName}
           fromStage={activeCelebration.fromStage}
           toStage={activeCelebration.toStage}
+          duration={3000}
           onComplete={handleCelebrationComplete}
         />
       )}

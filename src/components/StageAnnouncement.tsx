@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react"
 import { motion, AnimatePresence } from "framer-motion"
 import { STAGE_NAMES, STAGE_EMOJI, STAGE_COLORS } from "@/types"
 import type { GrowthStage } from "@/types"
@@ -7,6 +8,7 @@ interface StageAnnouncementProps {
   plantName: string
   fromStage: GrowthStage
   toStage: GrowthStage
+  duration?: number
   onComplete?: () => void
 }
 
@@ -15,13 +17,27 @@ export default function StageAnnouncement({
   plantName,
   fromStage,
   toStage,
+  duration = 3000,
   onComplete,
 }: StageAnnouncementProps) {
+  const [isVisible, setIsVisible] = useState(false)
   const color = STAGE_COLORS[toStage]
+
+  useEffect(() => {
+    if (active) {
+      setIsVisible(true)
+      const timer = setTimeout(() => {
+        setIsVisible(false)
+      }, duration)
+      return () => clearTimeout(timer)
+    } else {
+      setIsVisible(false)
+    }
+  }, [active, duration])
 
   return (
     <AnimatePresence onExitComplete={onComplete}>
-      {active && (
+      {isVisible && (
         <div className="fixed inset-0 pointer-events-none z-50 flex items-center justify-center">
           <motion.div
             initial={{ opacity: 0, scale: 0.5 }}
