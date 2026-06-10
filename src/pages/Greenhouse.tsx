@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react"
+import { useState, useCallback, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { useGreenhouseStore } from "@/store/greenhouse"
 import { useBgMusic } from "@/hooks/useBgMusic"
@@ -7,9 +7,12 @@ import PixelPot from "@/components/PixelPot"
 import WeatherEffects from "@/components/WeatherEffects"
 import PlantingModal from "@/components/PlantingModal"
 import WateringAnimation from "@/components/WateringAnimation"
-import { Plus, Calendar, Cloud, Sun, CloudRain, Snowflake, Star, Cloudy, Music, Volume2, VolumeX } from "lucide-react"
+import ParticleBurst from "@/components/ParticleBurst"
+import StageAnnouncement from "@/components/StageAnnouncement"
+import { Plus, Calendar, Cloud, Sun, CloudRain, Snowflake, Star, Cloudy, Music, Volume2, VolumeX, Sparkles } from "lucide-react"
 import type { WeatherType, TimeOfDay, WindowsillType, BgMusicType } from "@/types"
-import { motion } from "framer-motion"
+import { motion, AnimatePresence } from "framer-motion"
+import { playStageUpgradeSound, playMilestoneNotifySound } from "@/utils/sound"
 
 const WEATHER_ICONS: Record<WeatherType, typeof Sun> = {
   sunny: Sun,
@@ -62,21 +65,79 @@ const TIME_BG: Record<TimeOfDay, { sky: string; ground: string; sill: string }> 
   night: { sky: "linear-gradient(180deg, #1A1A3E 0%, #2D2D5E 50%, #3D3D6E 100%)", ground: "#6B6152", sill: "#5A4E3E" },
 }
 
+interface ActiveCelebration {
+  plantId: string
+  plantName: string
+  fromStage: any
+  toStage: any
+  timestamp: string
+}
+
 export default function Greenhouse() {
-  const { plants, environment, checkinData, setWeather, setTimeOfDay, setWindowsill, setBgMusic, doCheckin } = useGreenhouseStore()
+  const {
+    plants,
+    environment,
+    checkinData,
+    setWeather,
+    setTimeOfDay,
+    setWindowsill,
+    setBgMusic,
+    doCheckin,
+    pendingStageUpgrades,
+    clearPendingUpgrade,
+  } = useGreenhouseStore()
   useBgMusic()
   const navigate = useNavigate()
   const [showPlanting, setShowPlanting] = useState(false)
   const [showEnvPanel, setShowEnvPanel] = useState(false)
   const [wateringPlant, setWateringPlant] = useState<string | null>(null)
+  const [activeCelebration, setActiveCelebration] = useState<ActiveCelebration | null>(null)
+  const [showParticles, setShowParticles] = useState(false)
+  const [hasNotifiedMilestones, setHasNotifiedMilestones] = useState(false)
 
   const today = new Date().toISOString().split("T")[0]
   const hasCheckedIn = checkinData.lastCheckin === today
+  const hasUnviewedMilestones = plants.some((p) => p.unviewedMilestones.length > 0)
+  const unviewedCount = plants.reduce((sum, p) => sum + p.unviewedMilestones.length, 0)
 
   const bg = TIME_BG[environment.timeOfDay]
 
   const handleWaterComplete = useCallback(() => {
     setWateringPlant(null)
+  }, [])
+
+  useEffect(() => {
+    if (pendingStageUpgrades.length > 0 && !activeCelebration) {
+      const event = pendingStageUpgrades[0]
+      setActiveCelebration({
+        plantId: event.plantId,
+        plantName: event.plantName,
+        fromStage: event.fromStage,
+        toStage: event.toStage,
+        timestamp: event.timestamp,
+      })
+      setShowParticles(true)
+      playStageUpgradeSound()
+    }
+  }, [pendingStageUpgrades, activeCelebration])
+
+  useEffect(() => {
+    if (hasUnviewedMilestones && !hasNotifiedMilestones && !activeCelebration) {
+      playMilestoneNotifySound()
+      setHasNotifiedMilestones(true)
+    }
+  }, [hasUnviewedMilestones, hasNotifiedMilestones, activeCelebration])
+
+  const handleCelebrationComplete = useCallback(() => {
+    if (activeCelebration) {
+      clearPendingUpgrade(activeCelebration.timestamp)
+    }
+    setActiveCelebration(null)
+    setShowParticles(false)
+  }, [activeCelebration, clearPendingUpgrade])
+
+  const handleParticlesComplete = useCallback(() => {
+    setShowParticles(false)
   }, [])
 
   return (
@@ -85,19 +146,52 @@ export default function Greenhouse() {
 
       <div className="relative z-10 flex flex-col min-h-screen">
         <header className="flex items-center justify-between px-4 py-3">
-          <button
-            onClick={doCheckin}
-            disabled={hasCheckedIn}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${
-              hasCheckedIn
-                ? "bg-green-100 text-green-700"
-                : "pixel-btn-primary text-white"
-            }`}
-            style={{ fontFamily: "'ZCOOL QingKe HuangYou', cursive" }}
-          >
-            <Calendar size={16} />
-            {hasCheckedIn ? `已签到 · ${checkinData.streak}天` : "签到"}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={doCheckin}
+              disabled={hasCheckedIn}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all ${
+                hasCheckedIn
+                  ? "bg-green-100 text-green-700"
+                  : "pixel-btn-primary text-white"
+              }`}
+              style={{ fontFamily: "'ZCOOL QingKe HuangYou', cursive" }}
+            >
+              <Calendar size={16} />
+              {hasCheckedIn ? `已签到 · ${checkinData.streak}天` : "签到"}
+            </button>
+
+            <AnimatePresence>
+              {hasUnviewedMilestones && (
+                <motion.button
+                  initial={{ scale: 0, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0, opacity: 0 }}
+                  whileHover={{ scale: 1.05 }}
+                  whileTap={{ scale: 0.95 }}
+                  onClick={() => {
+                    const plantWithMilestone = plants.find((p) => p.unviewedMilestones.length > 0)
+                    if (plantWithMilestone) {
+                      navigate(`/plant/${plantWithMilestone.id}`)
+                    }
+                  }}
+                  className="relative flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-400 text-white text-sm font-bold shadow-lg"
+                  style={{ fontFamily: "'ZCOOL QingKe HuangYou', cursive" }}
+                >
+                  <motion.div
+                    animate={{ rotate: [0, 10, -10, 0] }}
+                    transition={{ duration: 2, repeat: Infinity, repeatDelay: 1 }}
+                  >
+                    <Sparkles size={16} />
+                  </motion.div>
+                  <span>里程碑</span>
+                  <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-red-500 text-white text-xs flex items-center justify-center font-bold border-2 border-white">
+                    {unviewedCount}
+                  </span>
+                </motion.button>
+              )}
+            </AnimatePresence>
+          </div>
 
           <h1
             className="text-2xl tracking-wider"
@@ -277,6 +371,22 @@ export default function Greenhouse() {
       </div>
 
       <PlantingModal open={showPlanting} onClose={() => setShowPlanting(false)} />
+
+      <ParticleBurst
+        active={showParticles}
+        onComplete={handleParticlesComplete}
+        duration={2500}
+      />
+
+      {activeCelebration && (
+        <StageAnnouncement
+          active={true}
+          plantName={activeCelebration.plantName}
+          fromStage={activeCelebration.fromStage}
+          toStage={activeCelebration.toStage}
+          onComplete={handleCelebrationComplete}
+        />
+      )}
     </div>
   )
 }

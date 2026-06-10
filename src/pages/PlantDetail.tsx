@@ -1,40 +1,31 @@
-import { useState, useCallback } from "react"
+import { useState, useCallback, useEffect } from "react"
 import { useParams, useNavigate } from "react-router-dom"
 import { useGreenhouseStore } from "@/store/greenhouse"
 import PixelPlant from "@/components/PixelPlant"
 import PixelPot from "@/components/PixelPot"
 import WateringAnimation from "@/components/WateringAnimation"
-import { ArrowLeft, Droplets, Trash2 } from "lucide-react"
-import { motion } from "framer-motion"
-import { PLANT_DISPLAY_NAMES, STAGE_ORDER, GROWTH_THRESHOLDS } from "@/types"
+import { ArrowLeft, Droplets, Trash2, Sparkles } from "lucide-react"
+import { motion, AnimatePresence } from "framer-motion"
+import { PLANT_DISPLAY_NAMES, STAGE_ORDER, GROWTH_THRESHOLDS, STAGE_NAMES, STAGE_EMOJI, STAGE_COLORS } from "@/types"
 import type { GrowthStage } from "@/types"
-
-const STAGE_NAMES: Record<GrowthStage, string> = {
-  seed: "种子",
-  sprout: "发芽",
-  seedling: "幼苗",
-  growing: "成长",
-  mature: "成熟",
-  blooming: "绽放",
-}
-
-const STAGE_EMOJI: Record<GrowthStage, string> = {
-  seed: "🟤",
-  sprout: "🌱",
-  seedling: "🌿",
-  growing: "🪴",
-  mature: "🌳",
-  blooming: "🌸",
-}
 
 export default function PlantDetail() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
-  const { plants, habits, waterPlant, completeHabit, removePlant } = useGreenhouseStore()
+  const { plants, habits, waterPlant, completeHabit, removePlant, markAllMilestonesViewed } = useGreenhouseStore()
   const [watering, setWatering] = useState(false)
   const [showDelete, setShowDelete] = useState(false)
 
   const plant = plants.find((p) => p.id === id)
+
+  useEffect(() => {
+    if (plant && plant.unviewedMilestones.length > 0) {
+      const timer = setTimeout(() => {
+        markAllMilestonesViewed(plant.id)
+      }, 2000)
+      return () => clearTimeout(timer)
+    }
+  }, [plant, markAllMilestonesViewed])
 
   const handleWater = useCallback(
     (habitId: string) => {
@@ -157,6 +148,100 @@ export default function PlantDetail() {
                 animate={{ width: `${plant.growthProgress}%` }}
                 transition={{ duration: 0.8, ease: "easeOut" }}
               />
+            </div>
+          </div>
+
+          <div className="py-4">
+            <div className="flex items-center gap-2 mb-3">
+              <Sparkles size={14} className="text-amber-500" />
+              <p className="text-xs font-bold text-stone-500" style={{ fontFamily: "'ZCOOL QingKe HuangYou', cursive" }}>
+                成长里程碑
+              </p>
+              {plant.unviewedMilestones.length > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-600 text-xs font-bold">
+                  {plant.unviewedMilestones.length} 个新成就
+                </span>
+              )}
+            </div>
+            <div className="relative">
+              <div className="absolute left-0 right-0 top-4 h-0.5 bg-stone-200" />
+              <div className="flex justify-between relative">
+                {STAGE_ORDER.map((stage, index) => {
+                  const currentStageIndex = STAGE_ORDER.indexOf(plant.stage)
+                  const isCompleted = index <= currentStageIndex
+                  const isCurrent = index === currentStageIndex
+                  const transition = plant.stageTransitions.find((t) => t.toStage === stage)
+                  const isNew = transition && plant.unviewedMilestones.includes(transition.id)
+                  const progressInStage = nextStage && isCurrent
+                    ? ((plant.growthProgress - GROWTH_THRESHOLDS[plant.stage]) /
+                        (GROWTH_THRESHOLDS[nextStage] - GROWTH_THRESHOLDS[plant.stage])) * 100
+                    : isCompleted ? 100 : 0
+
+                  return (
+                    <div key={stage} className="flex flex-col items-center relative z-10">
+                      <AnimatePresence mode="wait">
+                        {isNew && (
+                          <motion.div
+                            initial={{ scale: 0, y: 10 }}
+                            animate={{ scale: 1, y: 0 }}
+                            exit={{ scale: 0, y: -10 }}
+                            className="absolute -top-6"
+                          >
+                            <span className="text-xs">✨</span>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                      <motion.div
+                        whileHover={isCompleted ? { scale: 1.2 } : {}}
+                        className={`w-8 h-8 rounded-full flex items-center justify-center text-sm transition-all ${
+                          isCompleted
+                            ? "shadow-md"
+                            : "bg-stone-200"
+                        } ${isCurrent ? "ring-2 ring-offset-2" : ""}`}
+                        style={{
+                          backgroundColor: isCompleted ? STAGE_COLORS[stage] : undefined,
+                          ringColor: isCurrent ? STAGE_COLORS[stage] : undefined,
+                        }}
+                      >
+                        {isCompleted ? (
+                          <span>{STAGE_EMOJI[stage]}</span>
+                        ) : (
+                          <span className="text-stone-400 text-xs font-bold">{index + 1}</span>
+                        )}
+                      </motion.div>
+                      <p
+                        className={`text-xs mt-1.5 font-bold ${
+                          isCompleted ? "text-stone-700" : "text-stone-300"
+                        }`}
+                        style={{ fontFamily: "'ZCOOL QingKe HuangYou', cursive" }}
+                      >
+                        {STAGE_NAMES[stage]}
+                      </p>
+                      {transition && (
+                        <p className="text-xs text-stone-400 mt-0.5">
+                          {new Date(transition.timestamp).toLocaleDateString("zh-CN", {
+                            month: "short",
+                            day: "numeric",
+                          })}
+                        </p>
+                      )}
+                      {isCurrent && nextStage && (
+                        <div className="w-12 mt-1">
+                          <div className="h-1 rounded-full bg-stone-200 overflow-hidden">
+                            <motion.div
+                              className="h-full rounded-full"
+                              style={{ backgroundColor: STAGE_COLORS[stage] }}
+                              initial={{ width: 0 }}
+                              animate={{ width: `${progressInStage}%` }}
+                              transition={{ duration: 0.5 }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
             </div>
           </div>
 

@@ -12,6 +12,7 @@ import type {
   WindowsillType,
   BgMusicType,
   TimeOfDay,
+  StageTransition,
 } from "@/types"
 import { GROWTH_THRESHOLDS, STAGE_ORDER } from "@/types"
 
@@ -157,6 +158,14 @@ function checkAndUnlockCollection(
   })
 }
 
+interface StageUpgradeEvent {
+  plantId: string
+  plantName: string
+  fromStage: GrowthStage
+  toStage: GrowthStage
+  timestamp: string
+}
+
 interface GreenhouseStore {
   plants: Plant[]
   habits: Habit[]
@@ -164,6 +173,7 @@ interface GreenhouseStore {
   collection: CollectionEntry[]
   checkinData: CheckinData
   focusSessions: FocusSession[]
+  pendingStageUpgrades: StageUpgradeEvent[]
 
   addPlant: (type: PlantType, name: string, potStyle: PotStyle) => void
   waterPlant: (plantId: string, habitId: string, habitName: string) => void
@@ -183,16 +193,30 @@ interface GreenhouseStore {
 
   addFocusSession: (durationMinutes: number, plantId: string) => void
 
+  markMilestoneViewed: (plantId: string, transitionId: string) => void
+  markAllMilestonesViewed: (plantId: string) => void
+  clearPendingUpgrade: (eventTimestamp: string) => void
+
   _persist: () => void
 }
 
+function migratePlantData(plant: Plant): Plant {
+  return {
+    ...plant,
+    stageTransitions: plant.stageTransitions ?? [],
+    unviewedMilestones: plant.unviewedMilestones ?? [],
+  }
+}
+
 export const useGreenhouseStore = create<GreenhouseStore>((set, get) => {
-  const initialPlants = loadFromStorage<Plant[]>(STORAGE_KEYS.plants, [])
+  const rawPlants = loadFromStorage<Plant[]>(STORAGE_KEYS.plants, [])
+  const initialPlants = rawPlants.map(migratePlantData)
   const initialHabits = resetDailyHabits(loadFromStorage<Habit[]>(STORAGE_KEYS.habits, DEFAULT_HABITS))
   const initialEnvironment = loadFromStorage<Environment>(STORAGE_KEYS.environment, DEFAULT_ENVIRONMENT)
   const initialCollection = loadFromStorage<CollectionEntry[]>(STORAGE_KEYS.collection, DEFAULT_COLLECTION)
   const initialCheckin = loadFromStorage<CheckinData>(STORAGE_KEYS.checkinData, { lastCheckin: "", streak: 0 })
   const initialFocus = loadFromStorage<FocusSession[]>(STORAGE_KEYS.focusSessions, [])
+  const initialUpgrades = loadFromStorage<StageUpgradeEvent[]>("pixel-greenhouse-pending-upgrades", [])
 
   const runCollectionCheck = (
     plants: Plant[],
@@ -208,6 +232,47 @@ export const useGreenhouseStore = create<GreenhouseStore>((set, get) => {
     return updated
   }
 
+  function processStageUpgrade(
+    plant: Plant,
+    oldStage: GrowthStage,
+    newProgress: number
+  ): { plant: Plant; upgradeEvent: StageUpgradeEvent | null } {
+    const newStage = calculateStage(newProgress)
+    if (newStage === oldStage) {
+      return { plant: { ...plant, growthProgress: newProgress }, upgradeEvent: null }
+    }
+
+    const now = new Date().toISOString()
+    const transitionId = `transition-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
+
+    const transition: StageTransition = {
+      id: transitionId,
+      fromStage: oldStage,
+      toStage: newStage,
+      timestamp: now,
+      growthProgress: newProgress,
+    }
+
+    const upgradeEvent: StageUpgradeEvent = {
+      plantId: plant.id,
+      plantName: plant.name,
+      fromStage: oldStage,
+      toStage: newStage,
+      timestamp: now,
+    }
+
+    return {
+      plant: {
+        ...plant,
+        growthProgress: newProgress,
+        stage: newStage,
+        stageTransitions: [...plant.stageTransitions, transition],
+        unviewedMilestones: [...plant.unviewedMilestones, transitionId],
+      },
+      upgradeEvent,
+    }
+  }
+
   return {
     plants: initialPlants,
     habits: initialHabits,
@@ -215,6 +280,7 @@ export const useGreenhouseStore = create<GreenhouseStore>((set, get) => {
     collection: initialCollection,
     checkinData: initialCheckin,
     focusSessions: initialFocus,
+    pendingStageUpgrades: initialUpgrades,
 
     addPlant: (type, name, potStyle) => {
       set((state) => {
@@ -227,6 +293,8 @@ export const useGreenhouseStore = create<GreenhouseStore>((set, get) => {
           potStyle,
           plantedAt: new Date().toISOString(),
           waterHistory: [],
+          stageTransitions: [],
+          unviewedMilestones: [],
         }
         const plants = [...state.plants, newPlant]
         saveToStorage(STORAGE_KEYS.plants, plants)
@@ -237,52 +305,62 @@ export const useGreenhouseStore = create<GreenhouseStore>((set, get) => {
 
     waterPlant: (plantId, habitId, habitName) => {
       set((state) => {
+        const allUpgradeEvents: StageUpgradeEvent[] = []
         const plants = state.plants.map((p) => {
           if (p.id !== plantId) return p
           const habit = state.habits.find((h) => h.id === habitId)
           const amount = habit?.waterAmount ?? 10
           const newProgress = Math.min(100, p.growthProgress + amount)
-          const newStage = calculateStage(newProgress)
+          const oldStage = p.stage
           const record: WaterRecord = {
             date: getTodayStr(),
             habitId,
             habitName,
           }
+          const result = processStageUpgrade(p, oldStage, newProgress)
+          if (result.upgradeEvent) {
+            allUpgradeEvents.push(result.upgradeEvent)
+          }
           return {
-            ...p,
-            growthProgress: newProgress,
-            stage: newStage,
+            ...result.plant,
             waterHistory: [...p.waterHistory, record],
           }
         })
         saveToStorage(STORAGE_KEYS.plants, plants)
         const collection = runCollectionCheck(plants, state.habits, state.checkinData, state.focusSessions, state.collection)
-        return { plants, collection }
+        const newPendingUpgrades = [...state.pendingStageUpgrades, ...allUpgradeEvents]
+        saveToStorage("pixel-greenhouse-pending-upgrades", newPendingUpgrades)
+        return { plants, collection, pendingStageUpgrades: newPendingUpgrades }
       })
     },
 
     waterPlantByFocus: (plantId, minutes) => {
       set((state) => {
         const amount = Math.min(20, minutes * 2)
+        const allUpgradeEvents: StageUpgradeEvent[] = []
         const plants = state.plants.map((p) => {
           if (p.id !== plantId) return p
           const newProgress = Math.min(100, p.growthProgress + amount)
-          const newStage = calculateStage(newProgress)
+          const oldStage = p.stage
           const record: WaterRecord = {
             date: getTodayStr(),
             habitId: "focus",
             habitName: `专注${minutes}分钟`,
           }
+          const result = processStageUpgrade(p, oldStage, newProgress)
+          if (result.upgradeEvent) {
+            allUpgradeEvents.push(result.upgradeEvent)
+          }
           return {
-            ...p,
-            growthProgress: newProgress,
-            stage: newStage,
+            ...result.plant,
             waterHistory: [...p.waterHistory, record],
           }
         })
         saveToStorage(STORAGE_KEYS.plants, plants)
         const collection = runCollectionCheck(plants, state.habits, state.checkinData, state.focusSessions, state.collection)
-        return { plants, collection }
+        const newPendingUpgrades = [...state.pendingStageUpgrades, ...allUpgradeEvents]
+        saveToStorage("pixel-greenhouse-pending-upgrades", newPendingUpgrades)
+        return { plants, collection, pendingStageUpgrades: newPendingUpgrades }
       })
     },
 
@@ -389,6 +467,42 @@ export const useGreenhouseStore = create<GreenhouseStore>((set, get) => {
         saveToStorage(STORAGE_KEYS.focusSessions, focusSessions)
         const collection = runCollectionCheck(state.plants, state.habits, state.checkinData, focusSessions, state.collection)
         return { focusSessions, collection }
+      })
+    },
+
+    markMilestoneViewed: (plantId, transitionId) => {
+      set((state) => {
+        const plants = state.plants.map((p) => {
+          if (p.id !== plantId) return p
+          return {
+            ...p,
+            unviewedMilestones: p.unviewedMilestones.filter((id) => id !== transitionId),
+          }
+        })
+        saveToStorage(STORAGE_KEYS.plants, plants)
+        return { plants }
+      })
+    },
+
+    markAllMilestonesViewed: (plantId) => {
+      set((state) => {
+        const plants = state.plants.map((p) => {
+          if (p.id !== plantId) return p
+          return {
+            ...p,
+            unviewedMilestones: [],
+          }
+        })
+        saveToStorage(STORAGE_KEYS.plants, plants)
+        return { plants }
+      })
+    },
+
+    clearPendingUpgrade: (eventTimestamp) => {
+      set((state) => {
+        const pendingStageUpgrades = state.pendingStageUpgrades.filter((e) => e.timestamp !== eventTimestamp)
+        saveToStorage("pixel-greenhouse-pending-upgrades", pendingStageUpgrades)
+        return { pendingStageUpgrades }
       })
     },
 

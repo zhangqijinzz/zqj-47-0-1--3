@@ -22,6 +22,14 @@ export interface WaterRecord {
   habitName: string
 }
 
+export interface StageTransition {
+  id: string
+  fromStage: GrowthStage
+  toStage: GrowthStage
+  timestamp: string
+  growthProgress: number
+}
+
 export interface Plant {
   id: string
   name: string
@@ -31,6 +39,8 @@ export interface Plant {
   potStyle: PotStyle
   plantedAt: string
   waterHistory: WaterRecord[]
+  stageTransitions: StageTransition[]
+  unviewedMilestones: string[]
 }
 
 export interface Habit {
@@ -97,4 +107,31 @@ export const RARITY_NAMES: Record<Rarity, string> = {
   rare: "稀有",
   epic: "史诗",
   legendary: "传说",
+}
+
+export const STAGE_NAMES: Record<GrowthStage, string> = {
+  seed: "种子",
+  sprout: "发芽",
+  seedling: "幼苗",
+  growing: "成长",
+  mature: "成熟",
+  blooming: "绽放",
+}
+
+export const STAGE_EMOJI: Record<GrowthStage, string> = {
+  seed: "🟤",
+  sprout: "🌱",
+  seedling: "🌿",
+  growing: "🪴",
+  mature: "🌳",
+  blooming: "🌸",
+}
+
+export const STAGE_COLORS: Record<GrowthStage, string> = {
+  seed: "#8B7355",
+  sprout: "#7CB342",
+  seedling: "#558B2F",
+  growing: "#33691E",
+  mature: "#2E7D32",
+  blooming: "#E91E63",
 }
